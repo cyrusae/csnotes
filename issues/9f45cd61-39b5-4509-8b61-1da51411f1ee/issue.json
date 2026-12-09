@@ -6,5 +6,8 @@
   "priority": "critical",
   "created_by": "3owj",
   "created_at": "2026-12-09T23:25:00.413300Z",
-  "updated_at": "2026-12-09T23:25:00.413300Z"
+  "updated_at": "2026-12-09T23:25:02.073490Z",
+  "labels": [
+    "bug"
+  ]
 }
