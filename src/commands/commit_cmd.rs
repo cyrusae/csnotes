@@ -32,8 +32,8 @@ use crate::manifest::{Manifest, ManifestLock};
 use crate::ops::path_patch::{normalize_batch, patch_with_batch_renames};
 use crate::report::{SessionReport, REPORT_FILENAME};
 use crate::workspace::{
-    cleanup_workspace_snapshot, merge_back, restore_workspace_snapshot, take_snapshot,
-    take_workspace_snapshot, WorkspaceMeta, WORKSPACE_META_FILENAME,
+    cleanup_workspace_snapshot, merge_back, plan_removals, restore_workspace_snapshot,
+    take_snapshot, take_workspace_snapshot, WorkspaceMeta, WORKSPACE_META_FILENAME,
 };
 
 use super::process::{execute_content_ops_slice, execute_structural_ops_slice};
@@ -204,11 +204,12 @@ fn commit_ops(
     )?;
 
     // Invariant suite against the full workspace.
+    // Load the patched report so the suite sees correct paths.
+    let patched_report = SessionReport::load(workspace_root)?;
     let audit = invariant_suite(
         workspace_root,
         &config.synthetic_dir,
-        // Load the patched report so the suite sees correct paths.
-        &SessionReport::load(workspace_root)?,
+        &patched_report,
         manifest,
     )?;
 
@@ -222,11 +223,31 @@ fn commit_ops(
 
     audit.print();
 
+    // Refuse to touch the vault if the workspace lost files behind our back
+    // (e.g. a temp-dir sweep) — merging would delete those notes from the vault.
+    let session_started = manifest
+        .session_in_progress
+        .as_ref()
+        .map(|r| std::time::SystemTime::from(r.started_at));
+    plan_removals(
+        workspace_root,
+        vault_root,
+        &config.synthetic_dir,
+        &patched_report.operations,
+        session_started,
+    )?;
+
     // Pre-merge vault snapshot (recovery if merge crashes mid-flight).
     let _vault_snapshot = take_snapshot(vault_root, &config.synthetic_dir, &meta.run_id)?;
 
     // Merge-back to vault.
-    merge_back(workspace_root, vault_root, &config.synthetic_dir)?;
+    merge_back(
+        workspace_root,
+        vault_root,
+        &config.synthetic_dir,
+        &patched_report.operations,
+        session_started,
+    )?;
 
     // Relink raw notes in the vault: update wikilinks that reference renamed
     // _synthetic/ paths so the vault stays consistent after each progressive

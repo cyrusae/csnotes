@@ -2,7 +2,7 @@
 ///
 /// The AI session runs entirely inside an out-of-vault workspace:
 ///
-///   $XDG_RUNTIME_DIR/csnotes/<run_id>/
+///   <data-local-dir>/csnotes/workspaces/<run_id>/   (see `workspace_base_dir`)
 ///     CLAUDE.md  (or GEMINI.md)            ← copied from _csnotes/instructions/
 ///     synthesis.md                          ← copied from _csnotes/instructions/
 ///     _session.md                           ← rendered briefing
@@ -30,6 +30,7 @@ use crate::error::CsnotesError;
 use crate::flags::FlagStore;
 use crate::manifest::{Manifest, SessionEntry, SourceEntry};
 use crate::obsidian::collect_all_block_ids;
+use crate::report::Op;
 
 // ── Workspace metadata ────────────────────────────────────────────────────────
 
@@ -81,19 +82,27 @@ impl WorkspaceMeta {
 // ── Workspace paths ───────────────────────────────────────────────────────────
 
 /// Determine the base directory for workspaces.
-/// Priority: `$XDG_RUNTIME_DIR` → `$TMPDIR` → `/tmp`.
+///
+/// Priority: `$CSNOTES_WORKSPACE_DIR` → `<data-local-dir>/csnotes/workspaces`
+/// (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or
+/// `~/.local/share` on Linux).
+///
+/// Workspaces deliberately do NOT live under `$TMPDIR` / `$XDG_RUNTIME_DIR`:
+/// a session can stay open for days, and the OS sweeps temp directories
+/// (macOS deletes files in `$TMPDIR` untouched for ~3 days; runtime dirs
+/// vanish at logout).  A workspace that loses files mid-session used to look
+/// like the AI deleting notes, and merge-back propagated that to the vault.
 pub fn workspace_base_dir() -> Result<PathBuf> {
-    if let Ok(d) = std::env::var("XDG_RUNTIME_DIR") {
-        let p = PathBuf::from(d).join("csnotes");
-        fs::create_dir_all(&p).ok();
-        return Ok(p);
-    }
-    if let Ok(d) = std::env::var("TMPDIR") {
-        let p = PathBuf::from(d).join("csnotes");
-        fs::create_dir_all(&p).ok();
-        return Ok(p);
-    }
-    Ok(PathBuf::from("/tmp/csnotes"))
+    let base = match std::env::var_os("CSNOTES_WORKSPACE_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => dirs::data_local_dir()
+            .context("cannot determine a local data directory for csnotes workspaces (set CSNOTES_WORKSPACE_DIR)")?
+            .join("csnotes")
+            .join("workspaces"),
+    };
+    fs::create_dir_all(&base)
+        .with_context(|| format!("creating workspace directory {}", base.display()))?;
+    Ok(base)
 }
 
 /// Generate a new run ID (UUIDv4, truncated to 8 hex chars for readability).
@@ -1600,20 +1609,177 @@ pub fn take_snapshot(vault_root: &Path, synthetic_dir: &str, run_id: &str) -> Re
     Ok(snapshot)
 }
 
-/// Merge the workspace's `_synthetic/` into the vault, then clean up.
-/// Called only after the invariant suite passes.
-pub fn merge_back(workspace_root: &Path, vault_root: &Path, synthetic_dir: &str) -> Result<()> {
+/// Vault paths (relative to the synthetic root) that the session's structural
+/// ops are allowed to remove: the source file or source topic folder of every
+/// rename / move / promote / demote / merge / split.  Anything under one of
+/// these roots may legitimately be absent from the workspace at merge time.
+fn removal_roots(ops: &[Op], synthetic_dir: &str) -> Vec<PathBuf> {
+    let prefix = format!("{}/", synthetic_dir.trim_end_matches('/'));
+    let rel = |p: &str| -> PathBuf {
+        let p = p.trim_start_matches("./");
+        PathBuf::from(
+            p.strip_prefix(prefix.as_str())
+                .unwrap_or(p)
+                .trim_end_matches('/'),
+        )
+    };
+    let mut roots = Vec::new();
+    for op in ops {
+        match op {
+            Op::RenameTopic(o) => roots.push(rel(&o.from)),
+            Op::RenameAtomic(o) => roots.push(rel(&o.path)),
+            Op::MoveAtomic(o) => roots.push(rel(&o.from_path)),
+            Op::PromoteAtomic(o) => roots.push(rel(&o.from_path)),
+            Op::DemoteTopic(o) => roots.push(rel(&o.from_topic)),
+            Op::MergeTopics(o) => roots.extend(o.from.iter().map(|t| rel(t))),
+            Op::SplitTopic(o) => roots.push(rel(&o.from)),
+            Op::CreateNote(_) | Op::UpdateNote(_) | Op::SetEmbed(_) => {}
+        }
+    }
+    roots.retain(|r| !r.as_os_str().is_empty());
+    roots
+}
+
+/// What merge-back will do to vault paths that are absent from the workspace.
+#[derive(Debug, Default)]
+pub struct RemovalPlan {
+    /// Files removed because a structural op moved/renamed them away.
+    pub delete: Vec<PathBuf>,
+    /// Files absent from the workspace but modified in the vault after the
+    /// session started (the user edited/created them in the vault while the
+    /// session was open).  Kept as-is.
+    pub keep_newer: Vec<PathBuf>,
+}
+
+/// Decide what to do with every vault `_synthetic/` file that is missing
+/// from the workspace, and refuse outright if the workspace looks damaged.
+///
+/// The AI is forbidden from deleting or moving notes itself (the guard hook
+/// blocks `rm`/`mv`); the only legitimate way for a note to disappear is a
+/// structural op.  So a vault note that is missing from the workspace, isn't
+/// covered by an op, and predates the session means the workspace lost files
+/// behind our back (temp-dir sweep, manual deletion, crashed copy).  Merging
+/// in that state would delete the user's notes, so this returns an error and
+/// nothing in the vault is touched.
+pub fn plan_removals(
+    workspace_root: &Path,
+    vault_root: &Path,
+    synthetic_dir: &str,
+    ops: &[Op],
+    session_started: Option<std::time::SystemTime>,
+) -> Result<RemovalPlan> {
     let ws_synthetic = workspace_root.join(synthetic_dir);
     let vault_synthetic = vault_root.join(synthetic_dir);
+
+    if !ws_synthetic.is_dir() {
+        bail!(
+            "workspace is missing its {}/ folder ({}). It was probably deleted while the \
+             session was open (e.g. a temp-directory cleanup). Refusing to merge — the vault \
+             has NOT been modified.",
+            synthetic_dir,
+            ws_synthetic.display()
+        );
+    }
+    if !vault_synthetic.is_dir() {
+        return Ok(RemovalPlan::default());
+    }
+
+    let roots = removal_roots(ops, synthetic_dir);
+    let mut plan = RemovalPlan::default();
+    let mut unexplained: Vec<PathBuf> = Vec::new();
+
+    for entry in walkdir::WalkDir::new(&vault_synthetic) {
+        let entry = entry
+            .with_context(|| format!("scanning {} before merge-back", vault_synthetic.display()))?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let rel = match entry.path().strip_prefix(&vault_synthetic) {
+            Ok(r) => r.to_path_buf(),
+            Err(_) => continue,
+        };
+        if ws_synthetic.join(&rel).exists() {
+            continue;
+        }
+        if roots.iter().any(|root| rel.starts_with(root)) {
+            plan.delete.push(rel);
+            continue;
+        }
+        let modified_during_session = match (session_started, entry.metadata().ok()) {
+            (Some(start), Some(md)) => md.modified().map(|m| m > start).unwrap_or(false),
+            _ => false,
+        };
+        if modified_during_session {
+            plan.keep_newer.push(rel);
+        } else {
+            unexplained.push(rel);
+        }
+    }
+
+    if !unexplained.is_empty() {
+        unexplained.sort();
+        let shown: Vec<String> = unexplained
+            .iter()
+            .take(15)
+            .map(|p| format!("  {}/{}", synthetic_dir, p.display()))
+            .collect();
+        let more = if unexplained.len() > shown.len() {
+            format!("\n  … and {} more", unexplained.len() - shown.len())
+        } else {
+            String::new()
+        };
+        bail!(
+            "{} note(s) in the vault are missing from the workspace and no rename/move/merge \
+             op accounts for them:\n{}{}\n\nThe workspace ({}) was probably damaged while \
+             the session was open (e.g. a temp-directory cleanup). Refusing to merge — the \
+             vault has NOT been modified. Restore the missing files into the workspace, or \
+             discard the session with `csnotes recover --discard`.",
+            unexplained.len(),
+            shown.join("\n"),
+            more,
+            workspace_root.display()
+        );
+    }
+
+    plan.delete.sort();
+    plan.keep_newer.sort();
+    Ok(plan)
+}
+
+/// Merge the workspace's `_synthetic/` into the vault, then clean up.
+/// Called only after the invariant suite passes.
+///
+/// `ops` is the session's full operation list (used to authorise removals);
+/// `session_started` is when the session began (vault files modified after
+/// that and absent from the workspace are kept, not deleted).  See
+/// [`plan_removals`] — it runs before anything in the vault is written.
+pub fn merge_back(
+    workspace_root: &Path,
+    vault_root: &Path,
+    synthetic_dir: &str,
+    ops: &[Op],
+    session_started: Option<std::time::SystemTime>,
+) -> Result<()> {
+    let ws_synthetic = workspace_root.join(synthetic_dir);
+    let vault_synthetic = vault_root.join(synthetic_dir);
+
+    // Decide removals FIRST; bails before any vault write if the workspace
+    // looks damaged.
+    let plan = plan_removals(
+        workspace_root,
+        vault_root,
+        synthetic_dir,
+        ops,
+        session_started,
+    )?;
 
     // Ensure vault synthetic dir exists
     fs::create_dir_all(&vault_synthetic)?;
 
     // Copy each file from the workspace into the vault.
-    for entry in walkdir::WalkDir::new(&ws_synthetic)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
+    for entry in walkdir::WalkDir::new(&ws_synthetic) {
+        let entry =
+            entry.with_context(|| format!("reading workspace {}", ws_synthetic.display()))?;
         let rel = entry.path().strip_prefix(&ws_synthetic).unwrap();
         let dest = vault_synthetic.join(rel);
         if entry.file_type().is_dir() {
@@ -1626,51 +1792,38 @@ pub fn merge_back(workspace_root: &Path, vault_root: &Path, synthetic_dir: &str)
         }
     }
 
-    // Remove vault files and directories that no longer exist in the workspace.
-    // This cleans up stale paths left by rename_topic / rename_atomic ops —
-    // without this pass the old folder/file would linger next to the renamed one.
-    let ws_paths: std::collections::HashSet<PathBuf> = walkdir::WalkDir::new(&ws_synthetic)
+    // Remove vault files that structural ops (rename_topic, rename_atomic, …)
+    // moved away — without this pass the old file would linger next to the
+    // renamed one.  Only paths authorised by `plan_removals` are touched.
+    for rel in &plan.delete {
+        fs::remove_file(vault_synthetic.join(rel)).ok();
+    }
+    for rel in &plan.keep_newer {
+        eprintln!(
+            "warning: kept {}/{} — it changed in the vault during the session and is not in the workspace",
+            synthetic_dir,
+            rel.display()
+        );
+    }
+
+    // Prune directories left empty (deepest first).  Never recursive: a
+    // directory that still holds anything is left alone.
+    let mut dirs: Vec<PathBuf> = walkdir::WalkDir::new(&vault_synthetic)
+        .min_depth(1)
         .into_iter()
         .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(&ws_synthetic).ok()?.to_path_buf();
-            if rel.as_os_str().is_empty() {
-                None
-            } else {
-                Some(rel)
-            }
+        .filter(|e| e.file_type().is_dir())
+        .filter(|e| {
+            e.path()
+                .strip_prefix(&vault_synthetic)
+                .map(|rel| !ws_synthetic.join(rel).is_dir())
+                .unwrap_or(false)
         })
+        .map(|e| e.path().to_path_buf())
         .collect();
-
-    let mut stale_files: Vec<PathBuf> = Vec::new();
-    let mut stale_dirs: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(&vault_synthetic)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        let rel = match entry.path().strip_prefix(&vault_synthetic) {
-            Ok(r) if r.as_os_str().is_empty() => continue,
-            Ok(r) => r.to_path_buf(),
-            Err(_) => continue,
-        };
-        if !ws_paths.contains(&rel) {
-            if entry.file_type().is_dir() {
-                stale_dirs.push(entry.path().to_path_buf());
-            } else {
-                stale_files.push(entry.path().to_path_buf());
-            }
-        }
-    }
-
-    for path in &stale_files {
-        fs::remove_file(path).ok();
-    }
-    // Sort deepest first so children are removed before parents.
-    stale_dirs.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
-    for path in &stale_dirs {
-        if path.exists() {
-            fs::remove_dir_all(path).ok();
-        }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in &dirs {
+        let _ = fs::remove_dir(d); // fails (harmlessly) if not empty
     }
 
     // After all files are in place, rebuild the `cross_embedded_in` reverse
@@ -3217,7 +3370,7 @@ mod tests {
         write_file(ws.path(), "_synthetic/java/java.md", "index");
         write_file(ws.path(), "_synthetic/java/foo.md", "atomic");
 
-        merge_back(ws.path(), vault.path(), "_synthetic").unwrap();
+        merge_back(ws.path(), vault.path(), "_synthetic", &[], None).unwrap();
 
         assert!(vault.path().join("_synthetic/java/java.md").exists());
         assert!(vault.path().join("_synthetic/java/foo.md").exists());
@@ -3235,7 +3388,10 @@ mod tests {
         write_file(ws.path(), "_synthetic/new-topic/new-topic.md", "index");
         write_file(ws.path(), "_synthetic/new-topic/note.md", "atomic");
 
-        merge_back(ws.path(), vault.path(), "_synthetic").unwrap();
+        let ops = [op(serde_json::json!({
+            "op": "rename_topic", "from": "old-topic", "to": "new-topic", "reason": "r"
+        }))];
+        merge_back(ws.path(), vault.path(), "_synthetic", &ops, None).unwrap();
 
         assert!(
             !vault.path().join("_synthetic/old-topic").exists(),
@@ -3259,7 +3415,11 @@ mod tests {
         write_file(ws.path(), "_synthetic/java/java.md", "index");
         write_file(ws.path(), "_synthetic/java/new-name.md", "updated");
 
-        merge_back(ws.path(), vault.path(), "_synthetic").unwrap();
+        let ops = [op(serde_json::json!({
+            "op": "rename_atomic", "path": "_synthetic/java/old-name.md",
+            "new_slug": "new-name", "new_title": "New Name", "reason": "r"
+        }))];
+        merge_back(ws.path(), vault.path(), "_synthetic", &ops, None).unwrap();
 
         assert!(
             !vault.path().join("_synthetic/java/old-name.md").exists(),
@@ -3276,10 +3436,90 @@ mod tests {
         write_file(vault.path(), "_synthetic/cs/cs.md", "old content");
         write_file(ws.path(), "_synthetic/cs/cs.md", "new content");
 
-        merge_back(ws.path(), vault.path(), "_synthetic").unwrap();
+        merge_back(ws.path(), vault.path(), "_synthetic", &[], None).unwrap();
 
         let content = std::fs::read_to_string(vault.path().join("_synthetic/cs/cs.md")).unwrap();
         assert_eq!(content, "new content");
+    }
+
+    fn op(v: serde_json::Value) -> Op {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Regression (#199): the OS swept files out of the workspace while the
+    /// session was open.  Merge-back must refuse and leave the vault intact
+    /// instead of treating every missing note as a deletion.
+    #[test]
+    fn merge_back_refuses_when_workspace_lost_notes() {
+        let ws = TempDir::new().unwrap();
+        let vault = TempDir::new().unwrap();
+
+        write_file(vault.path(), "_synthetic/cs/cs.md", "index");
+        write_file(vault.path(), "_synthetic/cs/sorting.md", "precious");
+        write_file(vault.path(), "_synthetic/math/sets.md", "precious");
+        // Workspace only kept the file the AI touched recently.
+        write_file(ws.path(), "_synthetic/cs/cs.md", "index v2");
+
+        let started = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let err = merge_back(ws.path(), vault.path(), "_synthetic", &[], Some(started))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("_synthetic/cs/sorting.md"), "{err}");
+        assert!(err.contains("_synthetic/math/sets.md"), "{err}");
+
+        // Nothing in the vault changed — not even the surviving file.
+        let read = |rel: &str| std::fs::read_to_string(vault.path().join(rel)).unwrap();
+        assert_eq!(read("_synthetic/cs/cs.md"), "index");
+        assert_eq!(read("_synthetic/cs/sorting.md"), "precious");
+        assert_eq!(read("_synthetic/math/sets.md"), "precious");
+    }
+
+    #[test]
+    fn merge_back_refuses_when_workspace_synthetic_dir_missing() {
+        let ws = TempDir::new().unwrap();
+        let vault = TempDir::new().unwrap();
+        write_file(vault.path(), "_synthetic/cs/cs.md", "precious");
+
+        assert!(merge_back(ws.path(), vault.path(), "_synthetic", &[], None).is_err());
+        assert!(vault.path().join("_synthetic/cs/cs.md").exists());
+    }
+
+    /// A vault note edited/created during the session (newer than the session
+    /// start) that isn't in the workspace is kept, not deleted, and doesn't
+    /// block the merge.
+    #[test]
+    fn merge_back_keeps_vault_files_changed_during_session() {
+        let ws = TempDir::new().unwrap();
+        let vault = TempDir::new().unwrap();
+        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+
+        write_file(vault.path(), "_synthetic/cs/user-added.md", "mine");
+        write_file(ws.path(), "_synthetic/cs/cs.md", "index");
+
+        merge_back(ws.path(), vault.path(), "_synthetic", &[], Some(started)).unwrap();
+
+        assert!(vault.path().join("_synthetic/cs/user-added.md").exists());
+        assert!(vault.path().join("_synthetic/cs/cs.md").exists());
+    }
+
+    /// Ops only authorise removal under their own source paths.
+    #[test]
+    fn merge_back_op_authorises_only_its_own_source() {
+        let ws = TempDir::new().unwrap();
+        let vault = TempDir::new().unwrap();
+
+        write_file(vault.path(), "_synthetic/java/old-name.md", "stale");
+        write_file(vault.path(), "_synthetic/java/other.md", "precious");
+        write_file(ws.path(), "_synthetic/java/new-name.md", "renamed");
+
+        let ops = [op(serde_json::json!({
+            "op": "rename_atomic", "path": "_synthetic/java/old-name.md",
+            "new_slug": "new-name", "new_title": "New Name", "reason": "r"
+        }))];
+        let err = merge_back(ws.path(), vault.path(), "_synthetic", &ops, None).unwrap_err();
+        assert!(err.to_string().contains("_synthetic/java/other.md"));
+        assert!(vault.path().join("_synthetic/java/old-name.md").exists());
+        assert!(vault.path().join("_synthetic/java/other.md").exists());
     }
 
     // ── WorkspaceScope::Course tests ──────────────────────────────────────────
