@@ -1,0 +1,10 @@
+{
+  "uuid": "7a3c274d-562b-4437-97e5-34f9c12ca581",
+  "issue_uuid": "9f45cd61-39b5-4509-8b61-1da51411f1ee",
+  "author": "3owj",
+  "content": "Root cause: merge_back mirrored ws _synthetic into vault and deleted every vault path missing from the ws; a partially swept $TMPDIR workspace (macOS removes files untouched ~3 days) made untouched notes look deleted, and cleanup() then removed the pre-merge snapshot. Fix: plan_removals() in src/workspace.rs only allows deletions under structural-op source paths, keeps vault files modified after session start, and bails (vault untouched) on any other missing note or a missing ws _synthetic/. Checked in process teardown (before phase=merging) and commit. Stale-dir pruning is now non-recursive remove_dir. Workspaces moved to dirs::data_local_dir()/csnotes/workspaces (override CSNOTES_WORKSPACE_DIR). 4 new regression tests; full suite green.",
+  "created_at": "2026-12-09T23:28:49.872760Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAS7m/UAPYKAStU7N78j3A35m+taFzOvPjn3RZoMwp6r82UTHF8ERWrqiJtvgjWQKj122OKbonoXRtxmovdJOLBA=="
+}
