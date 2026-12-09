@@ -1,0 +1,10 @@
+{
+  "uuid": "b53db186-7ca0-42f4-96e1-7f08ceaf5fd9",
+  "issue_uuid": "9f45cd61-39b5-4509-8b61-1da51411f1ee",
+  "author": "3owj",
+  "content": "Split onto fix/merge-back-data-loss (8b4da49, from origin/main); PR https://github.com/cyrusae/csnotes/pull/70",
+  "created_at": "2026-12-09T23:39:05.436145Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABALcFYZEUbOEc1NKJfbhs2T/BD2erHLAdyKZo2abOPUxRF1NCYgwlTbbRXvz3W2PSHT0V7EMtek8440WYREQKoBw=="
+}
