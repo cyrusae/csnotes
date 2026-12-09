@@ -271,6 +271,10 @@ fn reindex_is_stable_after_clean_process() {
     let status = Command::new(BINARY)
         .stdin(std::process::Stdio::null()) // prompts must see EOF
         .args(["process", "--backend", "mock", "--fixture", "default"])
+        .env(
+            "CSNOTES_WORKSPACE_DIR",
+            std::env::temp_dir().join("csnotes-test-workspaces"),
+        )
         .current_dir(root)
         .status()
         .expect("spawn process");

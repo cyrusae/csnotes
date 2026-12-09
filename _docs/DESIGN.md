@@ -183,7 +183,7 @@ dir/
   .csnotes                          ← vault configuration
 
 # NOT in the vault — the AI runs here, cwd = the workspace (§4.5):
-$XDG_RUNTIME_DIR/csnotes/<run_id>/  ← read-only input copies, writable _synthetic/ copy,
+<data-local-dir>/csnotes/workspaces/<run_id>/  ← read-only input copies, writable _synthetic/ copy,
                                       _session.md, copied instruction file, _session_report.json,
                                       pre-merge snapshot
 ```
@@ -236,7 +236,7 @@ Artifacts live in `artifacts/<course>/<session-stem>/` and are ingested as sessi
 
 ### 4.5 The Session Workspace (sandbox + merge-back)
 
-The AI session runs **entirely inside an out-of-vault workspace**, under `$XDG_RUNTIME_DIR/csnotes/<run_id>/` (falling back to `$XDG_CACHE_HOME` / a temp dir). The AI is launched with **cwd = the workspace** — it never has the vault as its working directory — and the CLI merges the results back into the vault on a clean exit. This is what makes the raw-note immutability guarantee real: the AI can only reach what the CLI placed in the workspace, so the read-only input copies are genuinely the only copies it can touch (cwd = vault root would defeat this entirely, since the originals would sit in the working directory).
+The AI session runs **entirely inside an out-of-vault workspace**, under `<data-local-dir>/csnotes/workspaces/<run_id>/` (`~/Library/Application Support` on macOS, `~/.local/share` on Linux; override with `$CSNOTES_WORKSPACE_DIR`). It is deliberately *not* in a temp or runtime dir: sessions can stay open for days and the OS sweeps those, and a workspace that silently loses files must never be merged back (merge-back refuses if vault notes are missing from the workspace without a structural op to explain them). The AI is launched with **cwd = the workspace** — it never has the vault as its working directory — and the CLI merges the results back into the vault on a clean exit. This is what makes the raw-note immutability guarantee real: the AI can only reach what the CLI placed in the workspace, so the read-only input copies are genuinely the only copies it can touch (cwd = vault root would defeat this entirely, since the originals would sit in the working directory).
 
 The CLI assembles the workspace before launch and it contains:
 

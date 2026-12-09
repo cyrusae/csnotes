@@ -95,6 +95,10 @@ fn run_process(vault_root: &Path, fixture: &str) -> std::process::ExitStatus {
     Command::new(env!("CARGO_BIN_EXE_csnotes"))
         .args(["process", "--backend", "mock", "--fixture", fixture])
         .current_dir(vault_root)
+        .env(
+            "CSNOTES_WORKSPACE_DIR",
+            std::env::temp_dir().join("csnotes-test-workspaces"),
+        )
         .stdin(Stdio::null()) // prompts must see EOF, not hang on a live stdin
         .status()
         .expect("failed to spawn csnotes binary")

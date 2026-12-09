@@ -498,6 +498,23 @@ pub fn run_teardown(
 
         audit.print(); // Print any soft warnings
 
+        // Step 8.5: Workspace integrity — refuse to merge (and leave the vault
+        // untouched) if vault notes vanished from the workspace without a
+        // structural op to explain it, e.g. the OS swept the temp directory
+        // while the session was open.  Without this, merge-back would treat
+        // every lost file as an intentional deletion.
+        let session_started = manifest
+            .session_in_progress
+            .as_ref()
+            .map(|r| std::time::SystemTime::from(r.started_at));
+        crate::workspace::plan_removals(
+            workspace_root,
+            vault_root,
+            &config.synthetic_dir,
+            &report.operations,
+            session_started,
+        )?;
+
         // Step 9: Pre-merge snapshot
         if let Some(r) = manifest.session_in_progress.as_mut() {
             r.phase = "merging".to_string();
@@ -507,7 +524,13 @@ pub fn run_teardown(
         let _snapshot = take_snapshot(vault_root, &config.synthetic_dir, run_id)?;
 
         // Step 10: Merge-back
-        merge_back(workspace_root, vault_root, &config.synthetic_dir)?;
+        merge_back(
+            workspace_root,
+            vault_root,
+            &config.synthetic_dir,
+            &report.operations,
+            session_started,
+        )?;
         drop(_spin);
     }
 
