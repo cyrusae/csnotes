@@ -22,6 +22,10 @@
     "204": {
       "agent_id": "3owj",
       "claimed_at": "2026-12-10T15:56:32.190002Z"
+    },
+    "205": {
+      "agent_id": "3owj",
+      "claimed_at": "2026-12-10T18:19:07.201202Z"
     }
   },
   "issues": {},
@@ -2000,11 +2004,16 @@
       "agent_id": "3owj",
       "agent_seq": 395,
       "timestamp": "2026-12-10T15:56:32.190002Z"
+    },
+    {
+      "agent_id": "3owj",
+      "agent_seq": 396,
+      "timestamp": "2026-12-10T18:19:07.201202Z"
     }
   ],
   "watermark": {
-    "timestamp": "2026-12-10T15:56:32.190002Z",
+    "timestamp": "2026-12-10T18:19:07.201202Z",
     "agent_id": "3owj",
-    "agent_seq": 395
+    "agent_seq": 396
   }
 }
