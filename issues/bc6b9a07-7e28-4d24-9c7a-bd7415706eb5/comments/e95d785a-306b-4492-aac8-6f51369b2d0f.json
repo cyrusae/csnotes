@@ -1,0 +1,10 @@
+{
+  "uuid": "e95d785a-306b-4492-aac8-6f51369b2d0f",
+  "issue_uuid": "bc6b9a07-7e28-4d24-9c7a-bd7415706eb5",
+  "author": "3owj",
+  "content": "Implemented in worktree ../csnotes-scanned-pdf (branch feature/scanned-pdf-images): slides::looks_scanned (>=80% pages under 8 words); source PDFs that look scanned get page images via pdftoppm only in --source scope; other workspaces get a note pointing at 'csnotes process --source <id>'. 4 new tests, full suite green. Uncommitted.",
+  "created_at": "2026-12-10T15:34:11.890070Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAJzN4ZhMD9bY33VQN6KfIhj57Pe5N8Pj+MwTVysM1DUpyGLjYngIF9uuhvf2DeK44+HGgFWys5LMUtZ5PhAZyAw=="
+}
