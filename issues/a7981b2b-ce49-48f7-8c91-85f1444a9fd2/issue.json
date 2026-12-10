@@ -1,0 +1,10 @@
+{
+  "uuid": "a7981b2b-ce49-48f7-8c91-85f1444a9fd2",
+  "display_id": 201,
+  "title": "Workspace hook breaks when workspace path has spaces (Application Support)",
+  "status": "open",
+  "priority": "high",
+  "created_by": "3owj",
+  "created_at": "2026-12-10T15:37:51.009584Z",
+  "updated_at": "2026-12-10T15:37:51.009584Z"
+}
