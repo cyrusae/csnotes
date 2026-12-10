@@ -50,6 +50,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<()> {
             topic,
             resource,
             include_resource,
+            max_images,
             dry_run,
             backend,
             fixture,
@@ -74,6 +75,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 topic,
                 resource,
                 include_resources: include_resource,
+                max_images,
                 dry_run,
                 backend,
                 fixture,
@@ -272,6 +274,12 @@ enum Command {
         /// Example: --course CPSC5002 --include-resource ml-refresher
         #[arg(long, num_args = 1..)]
         include_resource: Vec<String>,
+
+        /// Most images (visual slides, scanned pages, image artifacts) to copy
+        /// into the workspace; the rest stay as text markers.  Raise it for a
+        /// long scanned exam or an image-heavy deck.
+        #[arg(long, value_name = "N", default_value_t = crate::slides::MAX_IMAGES_PER_WORKSPACE)]
+        max_images: usize,
 
         /// Print what would happen without launching or mutating anything.
         #[arg(long)]
