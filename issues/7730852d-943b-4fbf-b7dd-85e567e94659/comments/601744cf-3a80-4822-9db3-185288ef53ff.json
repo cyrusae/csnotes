@@ -1,0 +1,10 @@
+{
+  "uuid": "601744cf-3a80-4822-9db3-185288ef53ff",
+  "issue_uuid": "7730852d-943b-4fbf-b7dd-85e567e94659",
+  "author": "3owj",
+  "content": "Both bumps compile unchanged and pass full suite + clippy on current main together. cargo-deny failures on the PRs are NOT from the bumps: stale serde_json 1.0.156 (fixed on main by #71) + new RUSTSEC-2026-0543 chrono unmaintained, which also fails on main. comrak: we use only parse_document with Options::default(), headings/text/code + heading sourcepos; 1.0 API changes (non_exhaustive etc.) don't touch us; parser changes are GFM-extension-only (off for us) plus CRLF normalisation. walkdir 3.0 = full rewrite (openat/TOCTOU), released 2026-12-07; own Metadata/FileType types, Result alias removed, max_open unlimited (fds scale with depth). PR #36 (comrak 0.59) superseded by #48.",
+  "created_at": "2026-12-10T15:55:02.443865Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAst/8nBYScYdEUK4XakoRQ1DMw83iOe77D3cK68LM8ybWuUjXb61t+0Z45YMaMJH3lhO7Do49zRE8RwO9hqj0Cg=="
+}
