@@ -1,0 +1,10 @@
+{
+  "uuid": "56653dfc-0d3a-4a05-be4e-4eb887ffb420",
+  "issue_uuid": "b7730aa5-5343-4292-81fd-42867be1615c",
+  "author": "3owj",
+  "content": "Added 'csnotes process --max-images <N>' (default 30) on feature/scanned-pdf-images, threaded via WorkspaceParams.max_images; cap warnings now suggest the flag. Test + full suite green. Uncommitted.",
+  "created_at": "2026-12-10T15:41:06.008533Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABA5OTUKS9VBj6n5e3AcM6IJ58eBekTsvO3h4jT4lUCgMgLLGJm8oFZEvNjAUeX2WCMtwUHbU2WvEncOkQrMgi2BQ=="
+}
