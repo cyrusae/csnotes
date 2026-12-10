@@ -90,9 +90,15 @@ const VISUAL_MAX_WORDS: usize = 8;
 /// Workspace subdirectory that holds slide and artifact images.
 pub const IMAGES_DIR: &str = "_images";
 
-/// Most images copied into one workspace.  Keeps a long image-heavy deck
-/// from flooding the model's context.
+/// Default for the most images copied into one workspace (`csnotes process
+/// --max-images` overrides it).  Keeps a long image-heavy deck from flooding
+/// the model's context.
 pub const MAX_IMAGES_PER_WORKSPACE: usize = 30;
+
+/// Share of a PDF's pages that must be near-textless (under
+/// `VISUAL_MAX_WORDS` words) for the whole file to count as a scan:
+/// handwritten work, phone photos of paper, anything never OCRed.
+const SCANNED_MIN_FRACTION: f64 = 0.8;
 
 /// Resolution for rendered PDF pages: legible slide text without huge files.
 const RENDER_DPI: &str = "110";
@@ -144,6 +150,22 @@ pub fn extract_pdf(path: &Path) -> Result<Vec<RawSlide>> {
 
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     Ok(pages_to_raw_slides(text))
+}
+
+/// True when the extracted PDF is essentially an image scan: at least
+/// `SCANNED_MIN_FRACTION` of its pages carry fewer than `VISUAL_MAX_WORDS`
+/// words.  A scanner app's per-page watermark ("Scanned with …") stays under
+/// the word threshold, so it does not hide a scan.  A textbook with a few
+/// figure or blank pages stays well below the fraction.
+pub fn looks_scanned(raw: &[RawSlide]) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    let sparse = raw
+        .iter()
+        .filter(|s| content_word_count(&s.lines, &HashSet::new()) < VISUAL_MAX_WORDS)
+        .count();
+    sparse as f64 >= SCANNED_MIN_FRACTION * raw.len() as f64
 }
 
 /// Extract text from a DOCX file using the `pandoc` CLI tool.
@@ -445,8 +467,8 @@ pub fn extract_pptx_visuals(
 fn warn_budget_exhausted(path: &Path, skipped: usize) {
     if skipped > 0 {
         crate::ui::warn_line(format!(
-            "warning: image cap ({}) reached — {} visual slide(s) in '{}' left as text markers",
-            MAX_IMAGES_PER_WORKSPACE,
+            "warning: image cap reached — {} page(s)/slide(s) in '{}' left as text markers \
+             (raise it with `csnotes process --max-images <N>`)",
             skipped,
             path.display()
         ));
@@ -1379,6 +1401,35 @@ trailer << /Root 1 0 R >>
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok()
+    }
+
+    fn raw_page(n: usize, text: &str) -> RawSlide {
+        RawSlide {
+            number: n,
+            lines: text.lines().map(String::from).collect(),
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn looks_scanned_when_nearly_every_page_is_textless() {
+        let watermark = "Scanned with CamScanner";
+        let mut pages: Vec<RawSlide> = (1..=9).map(|n| raw_page(n, watermark)).collect();
+        // One page where the scanner's OCR caught a printed header.
+        pages.push(raw_page(
+            10,
+            "CPSC 5005 Midterm Exam — answer all questions in the space provided",
+        ));
+        assert!(looks_scanned(&pages));
+    }
+
+    #[test]
+    fn text_pdf_with_some_figure_pages_is_not_scanned() {
+        let prose = "The quick brown fox jumps over the lazy dog again and again";
+        let mut pages: Vec<RawSlide> = (1..=7).map(|n| raw_page(n, prose)).collect();
+        pages.extend((8..=10).map(|n| raw_page(n, "")));
+        assert!(!looks_scanned(&pages));
+        assert!(!looks_scanned(&[]));
     }
 
     #[test]

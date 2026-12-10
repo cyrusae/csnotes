@@ -127,6 +127,9 @@ pub struct WorkspaceParams<'a> {
     pub dry_run: bool,
     /// Additional resource IDs to include alongside the primary scope (used with Course scope).
     pub include_resources: Vec<String>,
+    /// Most images (rendered slides, scanned pages, image artifacts) copied
+    /// into the workspace.  Default `crate::slides::MAX_IMAGES_PER_WORKSPACE`.
+    pub max_images: usize,
 }
 
 pub enum WorkspaceScope {
@@ -194,7 +197,7 @@ pub fn assemble(params: &WorkspaceParams<'_>) -> Result<PathBuf> {
             .sessions
             .get(session_id)
             .ok_or_else(|| CsnotesError::SessionNotFound(session_id.clone()))?;
-        wrap_session_inputs(params.vault_root, entry, &workspace_root)?;
+        wrap_session_inputs(params.vault_root, entry, &workspace_root, params.max_images)?;
     }
     if let WorkspaceScope::MultiSession { session_ids } = &params.scope {
         for session_id in session_ids {
@@ -203,7 +206,7 @@ pub fn assemble(params: &WorkspaceParams<'_>) -> Result<PathBuf> {
                 .sessions
                 .get(session_id)
                 .ok_or_else(|| CsnotesError::SessionNotFound(session_id.clone()))?;
-            wrap_session_inputs(params.vault_root, entry, &workspace_root)?;
+            wrap_session_inputs(params.vault_root, entry, &workspace_root, params.max_images)?;
         }
     }
     if let WorkspaceScope::Course { course } = &params.scope {
@@ -216,7 +219,7 @@ pub fn assemble(params: &WorkspaceParams<'_>) -> Result<PathBuf> {
             if entry.recording_missing && raw_empty {
                 continue;
             }
-            wrap_session_inputs(params.vault_root, entry, &workspace_root)?;
+            wrap_session_inputs(params.vault_root, entry, &workspace_root, params.max_images)?;
         }
     }
 
@@ -245,6 +248,7 @@ pub fn assemble(params: &WorkspaceParams<'_>) -> Result<PathBuf> {
         &params.scope,
         &params.config.active_courses,
         &workspace_root,
+        params.max_images,
     )?;
     write_sources_index(
         params.manifest,
@@ -539,6 +543,7 @@ fn wrap_session_inputs(
     vault_root: &Path,
     entry: &SessionEntry,
     workspace_root: &Path,
+    max_images: usize,
 ) -> Result<()> {
     let course = &entry.course;
     let date = entry.date.to_string();
@@ -594,10 +599,15 @@ fn wrap_session_inputs(
         // ── Slide extraction for binary presentation formats ──────────────
         if ext == "pdf" || ext == "pptx" {
             let stem = sanitise(&artifact.path);
-            match extract_slides_to_markdown(&src, &ext, Some((workspace_root, &stem))) {
-                Ok(markdown) => {
+            let images = SlideImages::Visual {
+                workspace_root,
+                stem: &stem,
+                max_images,
+            };
+            match extract_slides_to_markdown(&src, &ext, images) {
+                Ok(extracted) => {
                     let wrapped = xml_wrap(
-                        &markdown,
+                        &extracted.markdown,
                         "lecture_slides",
                         &[
                             ("course", course.as_str()),
@@ -621,7 +631,15 @@ fn wrap_session_inputs(
         }
 
         if crate::slides::VIEWABLE_IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            copy_image_artifact(&src, &artifact.path, &ext, course, &date, workspace_root)?;
+            copy_image_artifact(
+                &src,
+                &artifact.path,
+                &ext,
+                course,
+                &date,
+                workspace_root,
+                max_images,
+            )?;
             continue;
         }
 
@@ -801,6 +819,7 @@ fn copy_sources_to_workspace(
     scope: &WorkspaceScope,
     active_courses: &[String],
     workspace_root: &Path,
+    max_images: usize,
 ) -> Result<HashMap<String, SidecarMeta>> {
     let ids: Vec<&str> = sources_for_scope(manifest, scope, active_courses);
     if ids.is_empty() {
@@ -808,10 +827,18 @@ fn copy_sources_to_workspace(
     }
     let sources_dir = workspace_root.join("sources");
     fs::create_dir_all(&sources_dir)?;
+    let render_scans_into =
+        matches!(scope, WorkspaceScope::Source { .. }).then_some((workspace_root, max_images));
     let mut sidecars: HashMap<String, SidecarMeta> = HashMap::new();
     for source_id in ids {
         if let Some(entry) = manifest.sources.get(source_id) {
-            if let Some(meta) = write_source_file(vault_root, source_id, entry, &sources_dir)? {
+            if let Some(meta) = write_source_file(
+                vault_root,
+                source_id,
+                entry,
+                &sources_dir,
+                render_scans_into,
+            )? {
                 sidecars.insert(source_id.to_string(), meta);
             }
         }
@@ -825,11 +852,16 @@ fn copy_sources_to_workspace(
 /// the vault, also renders a markdown index into `sources_dir/{source_id}_index.md`
 /// so the AI agent can navigate the conversation turn-by-turn without loading
 /// the full file. Returns `Some(SidecarMeta)` when a sidecar was written.
+///
+/// `render_scans_into` is the workspace root and image cap when a scanned
+/// PDF's pages should be rendered as images (see `SlideImages::ScansOnly`),
+/// `None` otherwise.
 fn write_source_file(
     vault_root: &Path,
     source_id: &str,
     entry: &SourceEntry,
     sources_dir: &Path,
+    render_scans_into: Option<(&Path, usize)>,
 ) -> Result<Option<SidecarMeta>> {
     use crate::manifest::SourceKind;
     let src = vault_root.join(&entry.path);
@@ -844,11 +876,30 @@ fn write_source_file(
         .unwrap_or("")
         .to_ascii_lowercase();
     if ext == "pdf" || ext == "pptx" {
-        // Sources get visual markers but no images: a textbook's blank and
-        // figure pages would exhaust the image cap meant for lecture slides.
-        match extract_slides_to_markdown(&src, &ext, None) {
-            Ok(markdown) => {
+        // Page images only for scans, and only when this source is the one
+        // being processed: in a session or course workspace an exam's pages
+        // would crowd out the lecture slides' share of the image cap.
+        let stem = sanitise(source_id);
+        let images = match render_scans_into {
+            Some((workspace_root, max_images)) => SlideImages::ScansOnly {
+                workspace_root,
+                stem: &stem,
+                max_images,
+            },
+            None => SlideImages::Off,
+        };
+        match extract_slides_to_markdown(&src, &ext, images) {
+            Ok(extracted) => {
                 let kind_str = entry.kind.as_str();
+                let markdown = if extracted.scanned {
+                    format!(
+                        "{}\n\n{}",
+                        scanned_source_note(source_id, render_scans_into.is_some()),
+                        extracted.markdown
+                    )
+                } else {
+                    extracted.markdown
+                };
                 let wrapped = xml_wrap(
                     &markdown,
                     "source",
@@ -1391,7 +1442,7 @@ fn render_session_md(
     if image_count > 0 {
         out.push_str("## Images\n");
         out.push_str(&format!(
-            "- {} image(s) in `{}/` — mostly-visual slides and image artifacts. \
+            "- {} image(s) in `{}/` — mostly-visual slides, scanned source pages and image artifacts. \
              Slides marked `_[Mostly visual — view …]_` point at theirs; look before the debrief.\n\n",
             image_count,
             crate::slides::IMAGES_DIR
@@ -2075,25 +2126,86 @@ fn sanitise(path: &str) -> String {
     path.replace(['/', '\\', '.', ' '], "_")
 }
 
+/// Lead line for a scanned source PDF, so the model knows the page markers
+/// below are the document itself, not figures in a text document.
+fn scanned_source_note(source_id: &str, rendered: bool) -> String {
+    if rendered {
+        "_Scanned document (handwriting or photographed pages, no extractable \
+         text) — the page images below are the content; read them._"
+            .to_string()
+    } else {
+        format!(
+            "_Scanned document (handwriting or photographed pages, no extractable \
+             text). Page images are only included when it is processed on its \
+             own: `csnotes process --source {}`._",
+            source_id
+        )
+    }
+}
+
+/// Which slides of an extracted PDF/PPTX get images in the workspace.
+#[derive(Clone, Copy)]
+enum SlideImages<'a> {
+    /// Text and visual markers only.
+    Off,
+    /// Lecture decks: every visual slide gets an image.
+    Visual {
+        workspace_root: &'a Path,
+        stem: &'a str,
+        max_images: usize,
+    },
+    /// Sources: a textbook's blank and figure pages would exhaust the image
+    /// cap meant for lecture slides, so pages are rendered only when the
+    /// whole PDF is a scan (handwriting, photographed paper) and the images
+    /// are the only content there is.
+    ScansOnly {
+        workspace_root: &'a Path,
+        stem: &'a str,
+        max_images: usize,
+    },
+}
+
+/// Output of `extract_slides_to_markdown`.
+struct ExtractedSlides {
+    markdown: String,
+    /// The file is a PDF with (almost) no extractable text — see
+    /// `crate::slides::looks_scanned`.
+    scanned: bool,
+}
+
 /// Run the full slide extraction pipeline for a PDF or PPTX file and return
-/// the rendered Markdown string.  `ext` must be `"pdf"` or `"pptx"`.
+/// the rendered Markdown.  `ext` must be `"pdf"` or `"pptx"`.
 ///
-/// With `images = Some((workspace_root, stem))`, visual slides also get
-/// images written to `<workspace_root>/_images/<stem>-…`, within whatever
-/// remains of the per-workspace image cap.
+/// Images, when `images` asks for them, are written to
+/// `<workspace_root>/_images/<stem>-…`, within whatever remains of the
+/// workspace's image cap (`max_images`).
 fn extract_slides_to_markdown(
     path: &Path,
     ext: &str,
-    images: Option<(&Path, &str)>,
-) -> std::result::Result<String, crate::slides::SlideError> {
+    images: SlideImages<'_>,
+) -> std::result::Result<ExtractedSlides, crate::slides::SlideError> {
     let raw = if ext == "pdf" {
         crate::slides::extract_pdf(path)?
     } else {
         crate::slides::extract_pptx(path)?
     };
+    let scanned = ext == "pdf" && crate::slides::looks_scanned(&raw);
     let mut processed = crate::slides::process(raw);
-    if let Some((workspace_root, stem)) = images {
-        let mut budget = remaining_image_budget(workspace_root);
+    let target = match images {
+        SlideImages::Off => None,
+        SlideImages::Visual {
+            workspace_root,
+            stem,
+            max_images,
+        } => Some((workspace_root, stem, max_images)),
+        SlideImages::ScansOnly {
+            workspace_root,
+            stem,
+            max_images,
+        } => scanned.then_some((workspace_root, stem, max_images)),
+    };
+    if let Some((workspace_root, stem, max_images)) = target {
+        let mut budget = remaining_image_budget(workspace_root, max_images);
         if ext == "pdf" {
             crate::slides::render_pdf_visuals(
                 path,
@@ -2113,13 +2225,15 @@ fn extract_slides_to_markdown(
         }
         make_images_readonly(workspace_root)?;
     }
-    Ok(crate::slides::to_workspace_markdown(&processed))
+    Ok(ExtractedSlides {
+        markdown: crate::slides::to_workspace_markdown(&processed),
+        scanned,
+    })
 }
 
-/// How many more images this workspace may take before hitting
-/// `MAX_IMAGES_PER_WORKSPACE`.
-fn remaining_image_budget(workspace_root: &Path) -> usize {
-    crate::slides::MAX_IMAGES_PER_WORKSPACE.saturating_sub(count_workspace_images(workspace_root))
+/// How many more images this workspace may take before hitting `max_images`.
+fn remaining_image_budget(workspace_root: &Path, max_images: usize) -> usize {
+    max_images.saturating_sub(count_workspace_images(workspace_root))
 }
 
 fn count_workspace_images(workspace_root: &Path) -> usize {
@@ -2151,12 +2265,12 @@ fn copy_image_artifact(
     course: &str,
     date: &str,
     workspace_root: &Path,
+    max_images: usize,
 ) -> Result<()> {
-    if remaining_image_budget(workspace_root) == 0 {
+    if remaining_image_budget(workspace_root, max_images) == 0 {
         crate::ui::warn_line(format!(
-            "warning: image cap ({}) reached — skipping image artifact '{}'",
-            crate::slides::MAX_IMAGES_PER_WORKSPACE,
-            rel_path
+            "warning: image cap ({max_images}) reached — skipping image artifact '{rel_path}' \
+             (raise it with `csnotes process --max-images <N>`)"
         ));
         return Ok(());
     }
@@ -2246,6 +2360,8 @@ fn is_text_artifact_ext(ext: &str) -> bool {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    const MAX_IMAGES: usize = crate::slides::MAX_IMAGES_PER_WORKSPACE;
 
     fn write_file(root: &std::path::Path, rel: &str, content: &str) {
         let path = root.join(rel);
@@ -2790,7 +2906,8 @@ mod tests {
         let scope = WorkspaceScope::Source {
             source_ids: vec!["sicp-ch01".into()],
         };
-        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+            .unwrap();
 
         let dest = ws.path().join("sources/sicp-ch01.md");
         assert!(
@@ -2806,6 +2923,77 @@ mod tests {
             content.contains("sicp-ch01"),
             "source ID should appear in XML wrapper"
         );
+    }
+
+    fn scanned_exam_manifest(vault: &Path) -> Manifest {
+        use crate::slides::tests::BLANK_PDF;
+        write_file(vault, "sources/midterm.pdf", BLANK_PDF);
+        let mut manifest = make_manifest_for_sources();
+        manifest.sources.insert(
+            "Exams/midterm".into(),
+            SourceEntry {
+                path: "sources/midterm.pdf".into(),
+                ..make_source_entry(SourceKind::Other, vec![])
+            },
+        );
+        manifest
+    }
+
+    #[test]
+    fn scanned_source_pdf_is_rendered_when_processed_on_its_own() {
+        use crate::slides::tests::have;
+        if !have("pdftotext") || !have("pdftoppm") {
+            eprintln!("skipping: poppler not installed");
+            return;
+        }
+        let vault = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        let manifest = scanned_exam_manifest(vault.path());
+
+        let scope = WorkspaceScope::Source {
+            source_ids: vec!["Exams/midterm".into()],
+        };
+        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+            .unwrap();
+
+        let content = std::fs::read_to_string(ws.path().join("sources/Exams/midterm.md")).unwrap();
+        assert!(content.contains("_Scanned document"), "{content}");
+        assert!(content.contains("the page images below are the content"));
+        assert!(
+            content.contains("_[Mostly visual — view `_images/Exams_midterm-p1.png`]_"),
+            "{content}"
+        );
+        assert!(ws.path().join("_images/Exams_midterm-p1.png").exists());
+    }
+
+    #[test]
+    fn scanned_source_pdf_is_not_rendered_in_other_workspaces() {
+        use crate::slides::tests::have;
+        if !have("pdftotext") {
+            eprintln!("skipping: poppler not installed");
+            return;
+        }
+        let vault = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        let manifest = scanned_exam_manifest(vault.path());
+        let sources_dir = ws.path().join("sources");
+        std::fs::create_dir_all(&sources_dir).unwrap();
+
+        write_source_file(
+            vault.path(),
+            "Exams/midterm",
+            &manifest.sources["Exams/midterm"],
+            &sources_dir,
+            None,
+        )
+        .unwrap();
+
+        let content = std::fs::read_to_string(sources_dir.join("Exams/midterm.md")).unwrap();
+        assert!(
+            content.contains("`csnotes process --source Exams/midterm`"),
+            "{content}"
+        );
+        assert!(!ws.path().join("_images").exists());
     }
 
     #[test]
@@ -2832,7 +3020,8 @@ mod tests {
         let scope = WorkspaceScope::Source {
             source_ids: vec!["ghost".into()],
         };
-        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+            .unwrap();
 
         assert!(
             !ws.path().join("sources/ghost.md").exists(),
@@ -2846,7 +3035,8 @@ mod tests {
         let ws = TempDir::new().unwrap();
         let manifest = make_manifest_for_sources();
         let scope = WorkspaceScope::Source { source_ids: vec![] };
-        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+        copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+            .unwrap();
         assert!(
             !ws.path().join("sources").exists(),
             "sources/ dir should not be created when there is nothing to write"
@@ -2960,7 +3150,8 @@ mod tests {
             source_ids: vec!["AI-Conversations/Gemini/chat".into()],
         };
         let sidecars =
-            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+                .unwrap();
 
         assert!(
             sidecars.contains_key("AI-Conversations/Gemini/chat"),
@@ -3019,7 +3210,8 @@ mod tests {
             source_ids: vec!["AI-Conversations/Gemini/chat".into()],
         };
         let sidecars =
-            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+                .unwrap();
 
         assert!(sidecars.is_empty(), "no sidecar meta when json is absent");
         assert!(
@@ -3065,7 +3257,8 @@ mod tests {
             source_ids: vec!["Textbooks/SICP/Ch01".into()],
         };
         let sidecars =
-            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path()).unwrap();
+            copy_sources_to_workspace(vault.path(), &manifest, &scope, &[], ws.path(), MAX_IMAGES)
+                .unwrap();
 
         assert!(
             sidecars.is_empty(),
@@ -3161,7 +3354,7 @@ mod tests {
             path: "recordings/t.md".into(),
             kind: RecordingKind::Transcript,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         let content = std::fs::read_to_string(ws_file(ws.path(), "recordings/t.md")).unwrap();
         assert!(
             content.contains("<recording_transcript"),
@@ -3179,7 +3372,7 @@ mod tests {
             path: "recordings/s.md".into(),
             kind: RecordingKind::Summary,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         let content = std::fs::read_to_string(ws_file(ws.path(), "recordings/s.md")).unwrap();
         assert!(
             content.contains("<recording_summary"),
@@ -3197,7 +3390,7 @@ mod tests {
             path: "recordings/m.md".into(),
             kind: RecordingKind::Mindmap,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         let content = std::fs::read_to_string(ws_file(ws.path(), "recordings/m.md")).unwrap();
         assert!(
             content.contains("<recording_mindmap"),
@@ -3215,7 +3408,7 @@ mod tests {
             path: "recordings/missing.md".into(),
             kind: RecordingKind::Transcript,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         assert!(
             !ws_file(ws.path(), "recordings/missing.md").exists(),
             "missing recording export must be silently skipped"
@@ -3232,7 +3425,7 @@ mod tests {
             path: "artifacts/hello.py".into(),
             kind: ArtifactKind::Code,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         let content = std::fs::read_to_string(ws_file(ws.path(), "artifacts/hello.py")).unwrap();
         assert!(
             content.contains("<instructor_code_sample"),
@@ -3249,7 +3442,7 @@ mod tests {
             path: "artifacts/ghost.md".into(),
             kind: ArtifactKind::Slides,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         assert!(
             !ws_file(ws.path(), "artifacts/ghost.md").exists(),
             "missing artifact must be silently skipped"
@@ -3266,7 +3459,7 @@ mod tests {
             path: "artifacts/slides.pdf".into(),
             kind: ArtifactKind::Slides,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         assert!(
             !ws_file(ws.path(), "artifacts/slides.pdf").exists(),
             "non-text (pdf) artifact must be silently skipped"
@@ -3283,7 +3476,7 @@ mod tests {
             path: "artifacts/board.png".into(),
             kind: ArtifactKind::Other,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
 
         let image = ws.path().join("_images/artifacts_board_png.png");
         assert_eq!(std::fs::read_to_string(&image).unwrap(), "png bytes");
@@ -3309,9 +3502,31 @@ mod tests {
             path: "artifacts/board.png".into(),
             kind: ArtifactKind::Other,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         assert!(!ws.path().join("_images/artifacts_board_png.png").exists());
         assert!(!ws_file(ws.path(), "artifacts/board.png").exists());
+    }
+
+    #[test]
+    fn wrap_session_inputs_raised_cap_admits_more_images() {
+        use crate::slides::tests::{have, BLANK_PDF};
+        if !have("pdftotext") || !have("pdftoppm") {
+            eprintln!("skipping: poppler not installed");
+            return;
+        }
+        let vault = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        for i in 0..MAX_IMAGES {
+            write_file(ws.path(), &format!("_images/prior-{i}.png"), "x");
+        }
+        write_file(vault.path(), "artifacts/exam.pdf", BLANK_PDF);
+        let mut entry = make_session_entry();
+        entry.artifacts.push(ArtifactEntry {
+            path: "artifacts/exam.pdf".into(),
+            kind: ArtifactKind::Other,
+        });
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES + 1).unwrap();
+        assert!(ws.path().join("_images/artifacts_exam_pdf-p1.png").exists());
     }
 
     #[test]
@@ -3329,7 +3544,7 @@ mod tests {
             path: "artifacts/deck.pdf".into(),
             kind: ArtifactKind::Slides,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
 
         let input = std::fs::read_to_string(ws_file(ws.path(), "artifacts/deck.pdf")).unwrap();
         assert!(
@@ -3353,7 +3568,7 @@ mod tests {
             path: "artifacts/notes.md".into(),
             kind: ArtifactKind::Slides,
         });
-        wrap_session_inputs(vault.path(), &entry, ws.path()).unwrap();
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
         assert!(
             ws_file(ws.path(), "artifacts/notes.md").exists(),
             "text artifact (.md) must be included in workspace"
@@ -3725,6 +3940,7 @@ mod tests {
             backend_kind: AiBackend::Mock,
             dry_run: false,
             include_resources: vec![],
+            max_images: MAX_IMAGES,
         };
 
         render_session_md(&params, ws.path(), &[]).unwrap();
@@ -3778,6 +3994,7 @@ mod tests {
             backend_kind: AiBackend::Mock,
             dry_run: false,
             include_resources: vec![],
+            max_images: MAX_IMAGES,
         };
 
         render_session_md(&params, ws.path(), &[]).unwrap();

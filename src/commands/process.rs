@@ -35,6 +35,8 @@ pub struct ProcessArgs {
     pub resource: Option<String>,
     /// Resource IDs to include alongside a course or other primary scope.
     pub include_resources: Vec<String>,
+    /// Workspace image cap (`--max-images`).
+    pub max_images: usize,
     pub dry_run: bool,
     pub backend: Option<AiBackend>,
     pub fixture: Option<String>,
@@ -170,6 +172,7 @@ pub fn run(args: ProcessArgs) -> Result<()> {
         backend_kind,
         dry_run: args.dry_run,
         include_resources,
+        max_images: args.max_images,
     };
 
     let workspace_root = {
@@ -1219,6 +1222,7 @@ mod tests {
                 topic: None,
                 resource: None,
                 include_resources: vec![],
+                max_images: crate::slides::MAX_IMAGES_PER_WORKSPACE,
                 dry_run: false,
                 backend: None,
                 fixture: None,
@@ -1419,6 +1423,7 @@ mod tests {
             topic: None,
             resource: None,
             include_resources: vec![],
+            max_images: crate::slides::MAX_IMAGES_PER_WORKSPACE,
             dry_run: false,
             backend: None,
             fixture: None,
@@ -1447,6 +1452,7 @@ mod tests {
             topic: None,
             resource: None,
             include_resources: vec![],
+            max_images: crate::slides::MAX_IMAGES_PER_WORKSPACE,
             dry_run: false,
             backend: None,
             fixture: None,
