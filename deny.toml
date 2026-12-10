@@ -6,4 +6,5 @@
 ignore = [
     { id = "RUSTSEC-2025-0068", reason = "serde_yml unsound/unmaintained, no fixed release; replacement tracked in crosslink #197" },
     { id = "RUSTSEC-2026-0333", reason = "noyalib, pulled in only by serde_yml; goes away with crosslink #197" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (not a vulnerability), no fixed release; replacement tracked in crosslink #204" },
 ]
