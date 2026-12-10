@@ -1,0 +1,10 @@
+{
+  "uuid": "6662e0bd-dfa8-4d01-b654-c06672e1eae1",
+  "issue_uuid": "4d167bcb-c575-4bbb-91f9-8f2b972fe884",
+  "author": "3owj",
+  "content": "PR #75 (branch fix/sniff-misnamed-images): sniff_image_ext magic bytes; misnamed artifacts -> image artifacts with rename warning; misnamed sources skipped with warning. 3 new tests, suite green.",
+  "created_at": "2026-12-10T18:21:00.566134Z",
+  "kind": "note",
+  "signed_by": "SHA256:52w4r/pOUNnrsda0/kuPySDiHRWSPWvyxohNqHlC8b0",
+  "signature": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgYS22dTuKvhxY5N8guRsAGyg/qSEwELybc2F08AiTASoAAAARY3Jvc3NsaW5rLWNvbW1lbnQAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAvVkG68EWSu5ID7VBMpq1+xKyzfG5sp7h5yVmZqgZ8bWpVWqhICOvws3dDJDlzpRFwyiHCedZVQvCgEAgm9Q7CQ=="
+}
