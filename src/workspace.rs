@@ -497,10 +497,16 @@ fn write_workspace_hooks(workspace_root: &Path) -> Result<()> {
 
     // Use the absolute script path so the hook survives `cd` inside the
     // Bash tool — relative paths break as soon as cwd drifts from the
-    // workspace root.
-    let abs_script = script_path
-        .to_str()
-        .context("workspace path is not valid UTF-8")?;
+    // workspace root.  The hook command runs through a shell and the default
+    // macOS workspace dir is under `Application Support`, so the path must
+    // be quoted: unquoted, python3 gets a truncated path, exits 2 ("can't
+    // open file"), and Claude Code reads exit 2 as "block" — every Bash call
+    // in the session is denied.
+    let abs_script = shell_quote(
+        script_path
+            .to_str()
+            .context("workspace path is not valid UTF-8")?,
+    );
     let settings = serde_json::json!({
         "hooks": {
             "PreToolUse": [
@@ -522,6 +528,11 @@ fn write_workspace_hooks(workspace_root: &Path) -> Result<()> {
     )?;
 
     Ok(())
+}
+
+/// Quote `s` as a single POSIX shell word.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 // ── XML wrapping ──────────────────────────────────────────────────────────────
@@ -3819,6 +3830,64 @@ mod tests {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         child.wait().ok()?.code()
+    }
+
+    #[test]
+    fn shell_quote_survives_spaces_and_quotes() {
+        assert_eq!(shell_quote("/a b/c"), "'/a b/c'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    /// Regression: the default macOS workspace dir is under
+    /// `~/Library/Application Support`.  The generated hook command must run
+    /// the guard from a path with spaces (and a quote) and allow a benign
+    /// command, instead of failing with exit 2 and blocking everything.
+    #[test]
+    fn hook_command_runs_from_path_with_spaces() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let tmp = TempDir::new().unwrap();
+        let ws = tmp.path().join("Application Support/it's/ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        write_workspace_hooks(&ws).unwrap();
+
+        let settings: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        let hook_cmd = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let run = |command: &str| -> Option<i32> {
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(&hook_cmd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let input = serde_json::json!({ "tool_input": { "command": command } });
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+            child.wait().ok()?.code()
+        };
+        let Some(code) = run("ls sources") else {
+            eprintln!("skipping: sh/python3 unavailable");
+            return;
+        };
+        assert_eq!(code, 0, "benign command blocked; hook command: {hook_cmd}");
+        assert_eq!(
+            run("rm _synthetic/java/a.md"),
+            Some(2),
+            "guard must still block"
+        );
     }
 
     #[test]
