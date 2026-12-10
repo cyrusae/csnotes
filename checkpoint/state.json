@@ -2,12 +2,7 @@
   "next_display_id": 1,
   "next_comment_id": 1,
   "display_id_map": {},
-  "locks": {
-    "199": {
-      "agent_id": "3owj",
-      "claimed_at": "2026-12-09T23:25:04.043884Z"
-    }
-  },
+  "locks": {},
   "issues": {},
   "unsigned_event_warnings": [
     {
@@ -1954,11 +1949,16 @@
       "agent_id": "3owj",
       "agent_seq": 389,
       "timestamp": "2026-12-09T23:25:04.043884Z"
+    },
+    {
+      "agent_id": "3owj",
+      "agent_seq": 390,
+      "timestamp": "2026-12-10T15:29:48.116569Z"
     }
   ],
   "watermark": {
-    "timestamp": "2026-12-09T23:25:04.043884Z",
+    "timestamp": "2026-12-10T15:29:48.116569Z",
     "agent_id": "3owj",
-    "agent_seq": 389
+    "agent_seq": 390
   }
 }
