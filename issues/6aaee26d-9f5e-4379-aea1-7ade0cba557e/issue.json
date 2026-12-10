@@ -6,5 +6,8 @@
   "priority": "low",
   "created_by": "3owj",
   "created_at": "2026-12-10T15:56:28.396292Z",
-  "updated_at": "2026-12-10T15:56:28.396292Z"
+  "updated_at": "2026-12-10T15:56:30.034484Z",
+  "labels": [
+    "maintenance"
+  ]
 }
