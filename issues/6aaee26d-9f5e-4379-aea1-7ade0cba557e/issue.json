@@ -1,0 +1,10 @@
+{
+  "uuid": "6aaee26d-9f5e-4379-aea1-7ade0cba557e",
+  "display_id": 204,
+  "title": "Replace chrono (RUSTSEC-2026-0543: unmaintained)",
+  "status": "open",
+  "priority": "low",
+  "created_by": "3owj",
+  "created_at": "2026-12-10T15:56:28.396292Z",
+  "updated_at": "2026-12-10T15:56:28.396292Z"
+}
