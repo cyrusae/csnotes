@@ -1,0 +1,8 @@
+{
+  "uuid": "9fc9b80f-2b94-4839-9f60-10df38469217",
+  "issue_uuid": "6aaee26d-9f5e-4379-aea1-7ade0cba557e",
+  "author": "anon-93702310",
+  "content": "RUSTSEC-2026-0543 (https://rustsec.org/advisories/RUSTSEC-2026-0543): chrono unmaintained, no safe upgrade. Ignored in deny.toml pending replacement (jiff or time). Scope: ~61 uses in 17 files, incl. serde feature for manifest timestamps — check serialized format stays compatible.",
+  "created_at": "2026-12-10T15:56:41.432890Z",
+  "kind": "note"
+}
