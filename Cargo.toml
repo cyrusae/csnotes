@@ -23,7 +23,7 @@ toml        = "1"
 chrono = { version = "0.4", features = ["serde"] }
 
 # Filesystem
-walkdir  = "2"
+walkdir  = "3"
 fs_extra = "1"
 libc     = "0.2"
 
