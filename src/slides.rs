@@ -168,6 +168,33 @@ pub fn looks_scanned(raw: &[RawSlide]) -> bool {
     sparse as f64 >= SCANNED_MIN_FRACTION * raw.len() as f64
 }
 
+/// Document extensions whose content is checked against image signatures
+/// before extraction: phone apps sometimes save a single photo with a
+/// `.pdf` name, which `pdftotext` rejects as "May not be a PDF file".
+pub const SNIFFED_DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "pptx", "docx"];
+
+/// The viewable image format `path` actually contains, judged by its magic
+/// bytes rather than its name.  `None` for anything else, including files
+/// that cannot be read.
+pub fn sniff_image_ext(path: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 12];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .ok()?;
+    let head = &head[..n];
+    if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
 /// Extract text from a DOCX file using the `pandoc` CLI tool.
 ///
 /// Requires `pandoc` to be on `$PATH`.  Returns the extracted content as a
@@ -1430,6 +1457,26 @@ trailer << /Root 1 0 R >>
         pages.extend((8..=10).map(|n| raw_page(n, "")));
         assert!(!looks_scanned(&pages));
         assert!(!looks_scanned(&[]));
+    }
+
+    #[test]
+    fn sniff_image_ext_reads_magic_bytes_not_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases: &[(&str, &[u8], Option<&str>)] = &[
+            ("a.pdf", b"\xFF\xD8\xFF\xE1\x00\xBEExif", Some("jpg")),
+            ("b.pdf", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", Some("png")),
+            ("c.pptx", b"GIF89a\x01\x00", Some("gif")),
+            ("d.docx", b"RIFF\x24\x00\x00\x00WEBPVP8 ", Some("webp")),
+            ("e.pdf", b"%PDF-1.7\n", None),
+            ("f.pptx", b"PK\x03\x04", None),
+            ("g.pdf", b"", None),
+        ];
+        for (name, bytes, want) in cases {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(sniff_image_ext(&path), *want, "{name}");
+        }
+        assert_eq!(sniff_image_ext(&dir.path().join("missing.pdf")), None);
     }
 
     #[test]

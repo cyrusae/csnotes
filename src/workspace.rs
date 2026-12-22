@@ -601,11 +601,16 @@ fn wrap_session_inputs(
         if !src.exists() {
             continue;
         }
-        let ext = src
+        let mut ext = src
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+
+        // A photo saved under a document name: handle it as the image it is.
+        if let Some(real) = misnamed_image(&src, &ext, &artifact.path, "including it as an image") {
+            ext = real.to_string();
+        }
 
         // ── Slide extraction for binary presentation formats ──────────────
         if ext == "pdf" || ext == "pptx" {
@@ -886,6 +891,11 @@ fn write_source_file(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // Sources have no image path; say what the file really is instead of
+    // passing on the extractor's parse errors.
+    if misnamed_image(&src, &ext, source_id, "skipping this source").is_some() {
+        return Ok(None);
+    }
     if ext == "pdf" || ext == "pptx" {
         // Page images only for scans, and only when this source is the one
         // being processed: in a session or course workspace an exam's pages
@@ -2266,6 +2276,22 @@ fn make_images_readonly(
     Ok(())
 }
 
+/// If `src` is named like a document (`.pdf`, `.pptx`, `.docx`) but holds a
+/// viewable image, warn and return the image's real extension.  `handling`
+/// finishes the warning with what happens to the file.
+fn misnamed_image(src: &Path, ext: &str, label: &str, handling: &str) -> Option<&'static str> {
+    if !crate::slides::SNIFFED_DOCUMENT_EXTENSIONS.contains(&ext) {
+        return None;
+    }
+    let real = crate::slides::sniff_image_ext(src)?;
+    crate::ui::warn_line(format!(
+        "warning: '{label}' is named .{ext} but is a {} image — {handling}; rename it to \
+         .{real} (an image holds one page: re-export it if it should have more)",
+        real.to_ascii_uppercase()
+    ));
+    Some(real)
+}
+
 /// Copy an image artifact into `_images/` and write a small `input_*.md`
 /// pointing at it, so the model sees it alongside the other inputs.  Skips
 /// with a warning once the workspace image cap is reached.
@@ -3498,6 +3524,52 @@ mod tests {
             pointer.contains("`_images/artifacts_board_png.png`"),
             "got: {pointer}"
         );
+    }
+
+    #[test]
+    fn wrap_session_inputs_treats_jpeg_named_pdf_as_image() {
+        let vault = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        let path = vault.path().join("artifacts/Midterm.pdf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"\xFF\xD8\xFF\xE1\x00\xBEExif rest of jpeg").unwrap();
+        let mut entry = make_session_entry();
+        entry.artifacts.push(ArtifactEntry {
+            path: "artifacts/Midterm.pdf".into(),
+            kind: ArtifactKind::Other,
+        });
+        wrap_session_inputs(vault.path(), &entry, ws.path(), MAX_IMAGES).unwrap();
+
+        let image = ws.path().join("_images/artifacts_Midterm_pdf.jpg");
+        assert_eq!(
+            std::fs::read(&image).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+        let pointer = std::fs::read_to_string(ws_file(ws.path(), "artifacts/Midterm.pdf")).unwrap();
+        assert!(pointer.contains("<artifact_image"), "got: {pointer}");
+        assert!(
+            pointer.contains("`_images/artifacts_Midterm_pdf.jpg`"),
+            "got: {pointer}"
+        );
+    }
+
+    #[test]
+    fn write_source_file_skips_jpeg_named_pdf() {
+        let vault = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        let path = vault.path().join("sources/scan.pdf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"\xFF\xD8\xFF\xE0\x00\x10JFIF").unwrap();
+        let entry = SourceEntry {
+            path: "sources/scan.pdf".into(),
+            ..make_source_entry(SourceKind::Other, vec![])
+        };
+        let sources_dir = ws.path().join("sources");
+        std::fs::create_dir_all(&sources_dir).unwrap();
+        let meta =
+            write_source_file(vault.path(), "Exams/scan", &entry, &sources_dir, None).unwrap();
+        assert!(meta.is_none());
+        assert!(!sources_dir.join("Exams/scan.md").exists());
     }
 
     #[test]
