@@ -247,9 +247,9 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "comrak"
-version = "0.57.0"
+version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5ef59c72b988dfc7c73ec58ec0dc50f95dd87d7f1f39f428902bc379cea8507"
+checksum = "8e6484107100ad2b2417501607585a2d04951264a7b10a68804ef6b018511192"
 dependencies = [
  "caseless",
  "entities",
@@ -257,7 +257,6 @@ dependencies = [
  "memchr-n",
  "phf",
  "phf_codegen",
- "rustc-hash",
  "smallvec",
  "typed-arena",
 ]
